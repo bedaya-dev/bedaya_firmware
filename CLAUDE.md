@@ -234,11 +234,145 @@ bedaya_firmware/
 - Full explanation with diagrams (Arabic): `docs/how-it-works.md`. Keep
   it updated when the design changes.
 
+## Step 2 (in progress, 2026-12-09): `src/core/` + native tests
+
+- Done: `src/core/` (namespace `bedaya`, `std::string`, ArduinoJson 7,
+  no `Arduino.h`) and `test/native/test_*/` (Unity). `pio test -e
+  native` from the repo root: 36 tests pass, no warnings, `-std=c++11`.
+  - `topics`: `Topics(prefix, id)` builds the 5 topics; `kindOf(topic)`
+    → Command / Status / Other; `validDeviceId`, `validPrefix` (empty
+    prefix = no prefix, same rule as Dart `_checkPrefix`).
+  - `payloads`: `statusJson(online, fw)` (fw left out when empty),
+    `ackJson(id, ok, error)`, `isOfflineStatus()` (stale-Will fix),
+    `parseCommand()` → `Ok` / `Invalid` (has id: ack ok=false with
+    `error`) / `NoId` (ignore). Takes a length: MQTT payloads may lack
+    a `'\0'`.
+  - `backoff`: `backoffDelayMs(attempt, random, policy)`, same math as
+    Dart `ReconnectPolicy.delayFor` (1 s ×2 → 30 s, ±20%); the caller
+    passes the random number (`esp_random()` on the board).
+  - `seen_ids`: `SeenIds`, last 8 command ids. A duplicate is ignored
+    (no second ack); the contract allows this.
+- **`relay` is optional** (contract changed in `bedaya_mqtt`, not yet
+  committed there, 2026-12-09): a well-known command; boards with a
+  relay use `relay` / `{"on": bool}` / state key `relay`, boards without
+  one leave it out and ack it `ok: false`. The library does not handle
+  `relay` itself: the sketch does, like any command.
+- **API names locked (2026-12-09)** with the user: `Bedaya(net, id)`,
+  `setFirmwareVersion`, `onCommand` + `BedayaCommand` (`is`, `has`,
+  `flag`, `number`, `text`, `ack`, `fail`), `begin`, `loop`, `end`,
+  `connected`, `state().set(...)` + `reportState()`,
+  `telemetry().set(...)` + `sendTelemetry()`, `every(ms)`. Extras:
+  `setPrefix`, `setCredentials`, `setBackoff(BedayaBackoff)`,
+  `setDebug(Serial)`.
+- The core namespace is **`bedaya_core`**, not `bedaya`: a namespace
+  `bedaya` clashes with the sketch's `Bedaya bedaya(...)` object.
+
+## Step 3 (in progress, 2026-12-09): the `Bedaya` adapter
+
+- Written: `src/Bedaya.h/.cpp`, `examples/Relay`, `examples/Telemetry`,
+  `library.json` (0.0.1, deps MQTT + ArduinoJson). Both examples build
+  for `esp32dev` with `-Wall -Wextra`, no warnings (flash ~75%).
+- Behaviour: first connect try in the first `loop()` after `begin()`;
+  backoff after each failure and after a drop; on connect: status
+  online, state (if not empty), subscribe command, subscribe status.
+  Callback only queues (max 4 commands) or sets the stale-offline flag;
+  `loop()` handles one command per call. Unanswered command → library
+  sends `ok:false, "command not answered"`. `sendAck` flushes a pending
+  state first (state before ack). `end()` unsubscribes status, publishes
+  offline, disconnects.
+- **Blocking (decision from step 1):** `loop()` is ~0 ms normally; a
+  QoS 1 publish waits for PUBACK (~50-100 ms LAN); a connect attempt
+  can wait for TCP connect + CONNACK (timeout 2 s + the Client's own),
+  at most once per backoff wait. Documented, not "never blocks".
+- Build check without a board: `pio ci examples/Relay --lib . --exclude
+  spikes --exclude test --exclude tool --exclude .pio --exclude docs
+  --board esp32dev -O "lib_deps=256dpi/MQTT@^2.5.2,
+  bblanchon/ArduinoJson@^7.4.2"`.
+- On the board: `tool/board/` (symlinks the repo, `-include`s
+  `spikes/mqtt/src/secrets.h`): `cd tool/board && sg dialout -c "pio
+  run -t upload"`.
+
+### Step 3 results on the board (2026-12-09)
+
+All checked on the ESP32 against `tool/broker.sh`:
+- Boot: Wi-Fi not up yet → `err -3`, backoff ~1.1 s, 2.3 s, 4.7 s, then
+  connected (~8 s after boot). Status online + `fw`, state retained.
+- Relay from the Dart controller (3 commands): state before ack every
+  time. Command → state 60-280 ms.
+- `mosquitto_pub`: duplicate id handled once; unknown → `ok:false
+  "unknown command"`; no params → `"missing param: on"` (sketch);
+  `params: true` → `"params must be an object"`; no name →
+  `"missing name"`; no id / not JSON → ignored.
+- Quick reset: the old Will arrives **at the moment** of the new
+  connect (lwip seems to reuse the TCP source port, so the broker drops
+  the old connection at once); the stale-offline fix republishes online
+  in the same loop. Final retained status: online.
+- Broker restart: Mosquitto publishes the clients' Wills on shutdown;
+  the board saw it, lost the connection, reconnected in 0.8 s, and
+  republished status + state (the broker has no persistence).
+- Board held in reset 55 s: Last Will `{"online":false,"v":1,"fw":...}`
+  after 37 s; back online ~9 s after release.
+- Telemetry example: every 2 s, no state, heap steady (229260).
+- Seen once: right after Wi-Fi comes up, a CONNACK or PUBACK can miss
+  the 2 s timeout (`err -9`); the connection is dropped and the next try
+  (~1 s) works. Not a library bug; watch it on slower networks.
+- The board now runs the Telemetry example (`sensor1`).
+- Not tested: Wi-Fi off/on while running (needs the router), `end()`.
+
 ## Open
 
 - Check the name `Bedaya` is free in the Arduino Library Manager and the
   PlatformIO Registry before the first release.
 - GitHub repo: `bedaya-dev/bedaya_firmware` (the user creates it).
+
+## Ideas for later (thought through, not to build yet)
+
+Details in `docs/how-it-works.md` section 12. The board needs no change
+for any of these.
+
+- **WebSocket:** `bedaya_mqtt` already supports it (always on the web,
+  `useWebSocket` on native). Only `tool/mosquitto-lan.conf` lacks a
+  WebSocket listener. wss on 443 passes firewalls.
+- **Mobile background:** no OS keeps MQTT open in the background (iOS
+  suspends within seconds; Android cuts background network). So: live
+  MQTT in the foreground, `reconnectNow()` on resume (retained gives
+  status/state at once), and **push notifications (FCM/APNs) from a
+  backend** in the background. Notification actions go phone → HTTPS →
+  backend → command, backend waits for the ack.
+- **Backend size:** tiny traffic (telemetry each minute ~216 KB/day per
+  device). A pure Cloud Function can't stay subscribed to the broker;
+  it works only if the broker calls it (webhook / rule engine, e.g.
+  EMQX; Mosquitto has none) or for the phone → command path. Plan: one
+  small always-on server (Raspberry Pi, small VPS or GCP e2-micro) with
+  the broker, a small Dart or Node backend and SQLite.
+- **More packages:** npm (TypeScript, Node backends + web) first, then
+  .NET (NuGet) if asked. Before a second language, add shared JSON test
+  vectors next to `contract.yaml` that every package is tested against.
+  Firmware (steps 2-5) comes first.
+- **Reaching a home server (Pi):** devices behind NAT/CGNAT (home router,
+  SIM) can only connect out. So a cloud broker is the meeting point for
+  devices and phones anywhere; a Pi at home is optional, bridged out to
+  it. No port forwarding of the broker. Tailscale for the owner's own
+  phone/laptop only (the ESP32 can't run it easily).
+- **AI companion device:** ESP32-S3 + PSRAM is the body (I2S mic and amp,
+  screen for a face, on-device wake word via ESP-SR); the backend is the
+  brain (STT → Claude → TTS, audio over WebSocket, control over MQTT).
+  Every Bedaya command becomes an AI tool; the AI says "done" only after
+  the ack. Mood comes back as structured output and goes to the device
+  as a command / into `state`. "Instincts" in 3 layers: reflexes on the
+  device (instant, offline), habits as backend rules, AI initiative with
+  limits. Be clear it is software; no audio leaves before the wake word.
+- **Chat access like "Instinct"** (an invite-only AI assistant reached via
+  WhatsApp/SMS/calls, Dec 2026): users talk to their home from Telegram
+  (start here, free) or WhatsApp Business (templates, paid); WhatsApp
+  alerts can replace push notifications.
+- **Voice assistants:** Siri via App Intents in our iOS app (runs without
+  opening it). Google: Gemini is replacing Google Assistant and the fate
+  of App Actions is unclear (no official docs found, Dec 2026), so don't
+  build on App Actions; get devices into Google Home instead. Plan a
+  **Matter bridge** in the backend (Apple Home, Google Home, Alexa)
+  rather than Matter on the ESP32 (flash-heavy). Order after firmware:
+  backend + Telegram bot, App Intents, Matter bridge, WhatsApp.
 
 ## Language
 
@@ -249,4 +383,5 @@ Arabic/English lines must read right-to-left: in Markdown files wrap
 Arabic prose in `<div dir="rtl">` and keep diagrams and code blocks
 outside it (left-to-right). In chat replies HTML shows as raw text;
 the chat sets each paragraph's direction from its first letter, so start
-every line with an Arabic word and avoid `-` / `1.` lists.
+every line with an Arabic word and avoid `-` / `1.` lists. Never use
+the invisible RLM mark (U+200F): the chat shows it as text "‏".

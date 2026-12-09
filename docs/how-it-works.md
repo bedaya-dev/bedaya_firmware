@@ -51,6 +51,19 @@
 | `command` | الـ app | 1 | لأ | `{"id":"t1","name":"relay","params":{"on":true}}` | الأمر لازم يوصل |
 | `command/ack` | الـ board | 1 | لأ | `{"id":"t1","ok":true}` أو `{"id":"t2","ok":false,"error":"..."}` | الـ app يعرف الأمر اتنفذ ولا لأ |
 
+**مين بيختار الأسماء؟**
+الـ library مسؤولة عن **الشكل**، وصاحب الجهاز مسؤول عن **المعنى**.
+
+- **ثابت (من الـ contract):** كلمات الـ topics (`status`، `state`، ...) وحقول الـ JSON
+  (`online`، `v`، `fw`، `id`، `name`، `params`، `ok`، `error`). الـ library بتكتبها لوحدها.
+- **حر:** اسم الجهاز (`lamp`، من غير `/` `+` `#`)، ومفاتيح الـ telemetry والـ state،
+  وأسماء الـ commands والـ params بتاعتها. والـ prefix كمان، بشرط يبقى نفس الاسم في الـ app.
+- **اسم محجوز اختياري: `relay`.** مش كل جهاز فيه relay (حساس الحرارة مثلًا). اللي فيه
+  relay لازم يسميه `relay` بالشكل ده (`{"on":true}` في الـ command، و`"relay":true` في
+  الـ state)، علشان أي app يعرض زرار on/off من غير ما يعرف نوع الجهاز. واللي مفيهوش
+  ميبعتش `relay` في الـ state، ويرد على الـ command بـ `ok:false`. (اتغير في الـ contract
+  يوم 2026-12-09، وكان قبلها إجباري؛ الـ version لسه 1.)
+
 ## 3. المفاهيم الأساسية
 
 **QoS (Quality of Service)**
@@ -549,7 +562,337 @@ Bedaya bedaya(net, "pump-1");    // same library, same code
 مشكلة: في MQTT الجهاز هو اللي بيفتح الاتصال، والـ keepAlive (30 ثانية) بيحافظ عليه
 مفتوح.
 
-## 12. قاموس صغير
+### الـ Pi كسيرفر: مين يقدر يوصله؟
+
+الـ Pi نفسه سهل يفضل شغال طول الوقت. المشكلة إن **الأجهزة اللي برة البيت توصله**.
+
+**القاعدة (الـ NAT):** أي جهاز ورا راوتر بيت أو شريحة يقدر **يتصل لبرة**، بس **محدش من برة
+يقدر يتصل بيه** إلا بترتيب خاص. والشريحة أصعب: شركات الموبايل بتحط الأجهزة ورا NAT كبير
+عندها (CGNAT)، فالـ Pi اللي على شريحة مينفعش يبقى سيرفر حد بيتصل بيه.
+
+</div>
+
+```
+ 1) everything at home                         ✅ works
+    ESP32 ──Wi-Fi──► home router ──► Pi broker ◄── phone (home Wi-Fi)
+
+ 2) device or phone outside, Pi at home        ❌ blocked by NAT
+    ESP32 (SIM, far away) ──► internet ──X home router ──► Pi
+    phone (4G)            ──► internet ──X
+
+ 3) Pi on a SIM                                ❌ nobody can reach it (CGNAT)
+    anything ──► internet ──X mobile network ──► Pi
+```
+
+<div dir="rtl">
+
+**الحلول:**
+
+١. **‏port forwarding وDynamic DNS:** بس لو شركة النت مدياك public IP، ومش على شريحة. والـ
+broker هيبقى مكشوف للإنترنت كله. **مش بنصح بيه.**
+
+٢. **نقطة لقاء في الـ cloud (الحل الصح):** broker في الـ cloud، وكل حاجة بتتصل **لبرة** ليه
+(الـ ESP32 والموبايل والـ Pi)، فالـ NAT والـ CGNAT مش فارقين، Wi-Fi أو شريحة.
+
+</div>
+
+```
+                         ┌───────────────────┐
+                         │ cloud broker      │   public address, reachable by everyone
+                         │ (VPS / HiveMQ)    │
+                         └──▲─────▲──────▲───┘
+            outgoing only   │     │      │   outgoing only
+  ESP32 (Wi-Fi or SIM) ─────┘     │      └───── phone (Wi-Fi or 4G)
+                                  │ bridge (outgoing)
+                         Pi at home: local broker + backend + SQLite
+                         home keeps working when the internet is down
+```
+
+<div dir="rtl">
+
+٣. **‏VPN زي Tailscale:** ممتاز لموبايلك ولابتوبك، بس الـ ESP32 مبيشغلوش بسهولة.
+
+**‏"شغال طول الوقت":** الـ Pi ممكن يبقى على Ethernet أو Wi-Fi ومعاه 4G dongle احتياطي،
+ولينكس بيبدّل لوحده. ده بيضمن إنه **يتصل لبرة**، مش إن حد **يوصله**. ومحتاج كمان: UPS أو
+power bank، وSSD بدل كارت SD (الكروت بتبوظ من الكتابة)، وEthernet لو تقدر.
+
+**الخلاصة:** لنفسك في بيتك: Pi وTailscale. لمنتج لناس كتير: broker في الـ cloud نقطة
+اللقاء، والـ Pi في كل بيت اختياري بـ bridge.
+
+## 12. أفكار لبعدين (مش هتتبني دلوقتي)
+
+### الـ WebSocket
+
+الـ broker بيترجم بين الطرفين: الـ board تفضل على TCP، والـ app (أو المتصفح) يدخل بـ
+WebSocket، والاتنين بيشوفوا نفس الـ topics.
+
+</div>
+
+```
+ ESP32 ──TCP / TLS (1883 / 8883)──►  broker  ◄──WebSocket (wss, 443 / 8884)── app / browser
+                                      same topics, same messages
+```
+
+<div dir="rtl">
+
+١. **الـ Dart جاهز:** `bedaya_mqtt` على الويب بيستخدم WebSocket دايمًا، وعلى الموبايل
+بـ `useWebSocket: true`.
+
+٢. **الـ board مش هتتغير.**
+
+٣. **الناقص:** listener للـ WebSocket في `tool/mosquitto-lan.conf` (HiveMQ Cloud فيه جاهز).
+
+٤. **ميزة زيادة:** ‏wss على بورت 443 بيعدي من أي firewall، و1883/8883 ساعات بيتقفلوا.
+
+### الـ app في الـ background
+
+**مفيش نظام موبايل بيسيب اتصال MQTT مفتوح والـ app في الخلفية.** الـ iOS بيوقف الـ app
+بعد ثواني. الـ Android بيقطع النت عن الـ app اللي في الخلفية (أحيانًا بعد نص دقيقة).
+فيه foreground service على Android بإشعار ثابت، بس بيصرف بطارية، وجوجل متشددة فيه،
+ومش موجود على iOS.
+
+الحل اللي التطبيقات الحقيقية بتعمله: **في الخلفية مفيش MQTT، فيه push notifications**
+من الـ backend.
+
+</div>
+
+```
+ FOREGROUND (app open)
+   app ◄══ MQTT live (WebSocket or TCP) ══► broker ◄══► ESP32
+
+ BACKGROUND / CLOSED (app sleeping)
+   ESP32 ──► broker ──► backend (always connected, subscribes bedaya/+/...)
+                           │  "pump-1 went offline" / "temp > 30"
+                           ▼
+                      FCM / APNs  (Google / Apple push service)
+                           │
+                           ▼
+                      phone shows a notification ──tap──► app opens ──► MQTT reconnects
+                                                                         retained gives
+                                                                         status + state now
+
+ ACTION FROM A NOTIFICATION (button "turn off" without opening the app)
+   phone ──HTTPS──► backend ──command──► broker ──► ESP32
+                    backend waits for the ack, then answers the phone
+```
+
+<div dir="rtl">
+
+لما الـ app يرجع للـ foreground: `reconnectNow()` (موجود في الـ README بتاع
+`bedaya_mqtt`)، والـ retained بيدي الـ status والـ state فورًا.
+
+### الـ backend الصغير: سيرفر صغير ولا Cloud Functions؟
+
+**الـ traffic صغير جدًا:** جهاز بيبعت telemetry كل دقيقة حوالي 216 KB في اليوم. الـ
+status والتنبيهات أقل من كده بكتير. والـ push عن طريق FCM مجاني.
+
+**المشكلة في الـ Cloud Functions:** الـ function بتصحى لما يجيلها request وتنام بعده
+بثواني. مينفعش تفضل عاملة subscribe على الـ broker، فمش هتعرف لوحدها إن جهاز وقع.
+
+</div>
+
+```
+ job                                   always-on small service      cloud function
+ ─────────────────────────────────     ───────────────────────     ─────────────────────────────
+ listen to the broker (alerts, push)   ✅ stays subscribed          ❌ sleeps between requests
+                                                                    ✅ only if the broker calls it
+                                                                       (webhook / rule engine)
+ phone → "turn off" → command + ack    ✅                           ✅ connect, publish, wait ack,
+                                                                       disconnect (a few seconds)
+ store history                         ✅ SQLite on the same box    needs a separate database
+```
+
+<div dir="rtl">
+
+**الاختيارات:**
+
+١. **سيرفر صغير شغال على طول (الأبسط):** process صغيرة بـ Dart أو Node، بتاخد عشرات
+الـ MB من الـ RAM بس. تتحط على Raspberry Pi في البيت، أو VPS صغير، أو الـ free tier
+بتاع Google Cloud (‏e2-micro). وممكن الـ broker والـ backend وSQLite يبقوا على نفس
+السيرفر.
+
+٢. **Cloud Functions:** بتنفع بس لو الـ broker نفسه بيعرف ينادي URL لما توصله رسالة
+(rule engine أو webhook، موجود في بعض الـ brokers المُدارة زي EMQX، ولازم نتأكد من
+الخطة). Mosquitto معندوش ده.
+
+٣. **Cloud Run:** لازم instance واحدة على الأقل شغالة طول الوقت، والـ CPU يفضل متاح بين
+الـ requests، وده بفلوس، فمش أرخص من VPS صغير.
+
+**الخطة المقترحة:** نبدأ بسيرفر صغير واحد عليه الـ broker والـ backend الصغير. ولو
+استخدمنا broker مُدار فيه webhooks بعدين، نقسم الشغل على functions.
+
+### packages بلغات تانية (npm و.NET)
+
+الـ contract مش مربوط بلغة، فأي لغة تمشي عليه تكلم أي board فيها Bedaya.
+
+</div>
+
+```
+                    contract.yaml  (the spec, one source of truth)
+                           │
+     ┌─────────────┬───────┴───────┬──────────────┬──────────────┐
+     ▼             ▼               ▼              ▼              ▼
+ bedaya_firmware  bedaya_mqtt   bedaya (npm)   Bedaya (NuGet)   ...
+ C++ / Arduino    Dart          TypeScript     C# / .NET
+ board side       app + server  Node backend   .NET backend
+   (now)          (done)        + web frontend
+```
+
+<div dir="rtl">
+
+١. **الأول الـ firmware** (steps 2 لحد 5). ولو محتاج backend قريب: `bedaya_mqtt` Dart عادي
+وينفع على السيرفر.
+
+٢. **أول لغة جديدة: npm (TypeScript)** فوق `mqtt.js`: بيخدم الـ Node backend وواجهات الويب.
+
+٣. **‏.NET (NuGet)** فوق `MQTTnet` لو حد طلبه.
+
+٤. **قبل أي لغة تانية:** أمثلة JSON للاختبار (test vectors) جنب الـ contract، وكل package
+يتختبر عليها.
+
+### جهاز صاحب (companion) بـ AI
+
+الـ ESP32 هو **الجسم** (مايك، سماعة، شاشة للعيون، LEDs، حساسات)، و**العقل** في الـ backend.
+
+</div>
+
+```
+ companion device (ESP32-S3)                 backend (the small server)            AI model
+ ┌────────────────────────┐   audio stream   ┌──────────────────────────┐
+ │ mic ── wake word       │ ──WebSocket────► │ speech → text  (STT)     │
+ │ speaker                │ ◄────────────────│ text → speech  (TTS)     │
+ │ screen: face / eyes    │                  │                          │  text   ┌──────────┐
+ │ LEDs, sensors          │   MQTT (Bedaya)  │ conversation + memory    │ ──────► │  Claude  │
+ │                        │ ◄──command─────  │                          │ ◄────── │  (API)   │
+ │  {"name":"face",       │   say, face      │  tools = Bedaya commands │  reply  └──────────┘
+ │   "params":{"mood":    │ ──state────────► │  relay, read temp ...    │  + mood
+ │   "happy"}}            │                  │                          │  + tool calls
+ └────────────────────────┘                  └────────────┬─────────────┘
+                                                          │ command / ack (MQTT)
+                                                          ▼
+                                             other Bedaya devices (lamp, pump, fan)
+```
+
+<div dir="rtl">
+
+١. **الصوت:** الـ wake word يتسمع على الجهاز نفسه، وبعده بس الصوت يطلع للسيرفر (STT، ثم
+الـ AI، ثم TTS). الصوت على WebSocket، والـ MQTT للتحكم بس.
+
+٢. **الشخصية:** model جاهز بالـ API (مش هنبني model). الشخصية في الـ system prompt، وذاكرة
+بسيطة في السيرفر.
+
+٣. **الانفعالات:** الـ AI يرجّع مع الرد `mood` (بـ structured outputs)، والجهاز يغيّر العيون
+والـ LEDs. ولو الـ mood جزء من الـ `state`، أي app يعرف مزاجه.
+
+٤. **المهام (tool use):** كل Bedaya command يبقى tool. "طفّي النور" تبقى `relay`، والسيرفر
+يستنى الـ **ack**، والـ AI ميقولش "طفيته" غير لو `ok:true`.
+
+**الـ hardware:** للصوت الحقيقي ESP32-S3 فيه PSRAM (wake word بـ ESP-SR)، ومايك I2S
+(INMP441)، وأمبليفاير I2S (MAX98357A)، وشاشة صغيرة. مشروع open source للدراسة:
+xiaozhi-esp32.
+
+**الـ model:** الافتراضي Claude Opus 5.5 (`claude-opus-5-5`)، وفيه Sonnet 5.5 وHaiku 5.5
+لو حبينا أرخص أو أسرع. القرار وقت البناء. الـ streaming بيقلل التأخير في الكلام.
+
+**حاجات لازم تتراعى:** "المشاعر" محاكاة ولازم يكون واضح إنه برنامج (خصوصًا للأطفال). الخصوصية:
+مفيش صوت يطلع قبل الـ wake word، وLED بيوضح إنه بيسمع. الحاجات الخطيرة (باب، سخان) تتأكد
+بسؤال. والتكلفة بالـ tokens محتاجة حدود.
+
+### الغرائز (instincts): 3 طبقات زي المخ
+
+</div>
+
+```
+ layer            where           speed        needs internet   example
+ ───────────────  ──────────────  ───────────  ───────────────  ─────────────────────────────────
+ 1 reflex         ESP32 itself    instant      no               loud noise → startled eyes
+ (instinct)                       (< 50 ms)                     touched → happy face
+                                                                room dark → sleepy eyes
+                                                                too hot → fan ON (safety)
+
+ 2 habit          backend rules   ~1 s         yes (to the      every day 7:00 you turn the light on
+                                                backend)        → it starts doing it, or asks first
+
+ 3 thinking       backend + AI    2-5 s        yes              "you've been sitting 3 hours,
+ (initiative)                                                    want me to remind you to stretch?"
+```
+
+<div dir="rtl">
+
+الردود الغريزية في الـ sketch على الجهاز (مش في الـ library)، وشغالة والنت قاطع. والطبقة
+التالتة محتاجة حدود: ساعات هدوء، وعدد مرات، وسؤال قبل أي حاجة خطيرة.
+
+### الوصول من المحادثات (زي Instinct)
+
+‏**Instinct** مساعد AI بتكلمه من WhatsApp أو SMS أو مكالمة من غير app (لسه beta بدعوة،
+ديسمبر 2026). نعمل فكرة شبهه لـ Bedaya:
+
+</div>
+
+```
+ you on WhatsApp / Telegram                backend (our small server)               devices
+ ┌──────────────────────────┐  message    ┌───────────────────────────┐  command   ┌─────────┐
+ │ "turn off the pump"      │ ──────────► │ AI (Claude) + tools       │ ─────────► │ ESP32   │
+ │                          │             │ tools = Bedaya commands   │ ◄───ack─── │ pump-1  │
+ │ "done ✅ pump is OFF"     │ ◄────────── │ answers only after ack    │            └─────────┘
+ │                          │             │                           │  status    ┌─────────┐
+ │ "⚠️ pump-1 went offline"  │ ◄────────── │ watches the broker 24/7   │ ◄───────── │ ESP32   │
+ └──────────────────────────┘  alert      └───────────────────────────┘            └─────────┘
+```
+
+<div dir="rtl">
+
+رسالة WhatsApp بتوصل من غير app، فده **بديل سهل للـ push notifications**.
+
+| القناة | الملاحظات |
+|---|---|
+| Telegram bot | مجاني وسهل، أحسن بداية |
+| WhatsApp | ‏WhatsApp Business Platform (Meta): business account، ورسايل معتمدة (templates) لو إنت اللي بتبدأ بعد 24 ساعة، وبيتحاسب بالرسالة |
+| SMS | مزود خدمة، بفلوس |
+| مكالمة صوتية | الأصعب والأغلى، لبعدين |
+
+### أبواب كتير لعقل واحد: Siri وGoogle وMatter
+
+</div>
+
+```
+                 ┌──────────── doors (how the user reaches it) ────────────┐
+  our app (Flutter)   Telegram / WhatsApp   "Hey Siri ..."   "Hey Google ..."   Alexa
+        │                    │                    │                 │              │
+        │ MQTT live          │ message            │ App Intent      │ Google Home  │
+        │                    │                    │ (HTTPS)         │ (Matter or   │
+        ▼                    ▼                    ▼                 ▼  cloud)      ▼
+  ┌─────────────────────────────────────────────────────────────────────────────────────┐
+  │                 backend: AI (Claude) + tools + Matter bridge                       │
+  └──────────────────────────────────────┬──────────────────────────────────────────────┘
+                                         │ Bedaya command / ack  (MQTT)
+                                         ▼
+                                  ESP32 devices (unchanged)
+```
+
+<div dir="rtl">
+
+١. **‏Siri:** الـ app يعرّف **App Intents** ("طفّي {الجهاز}")، وSiri ينفّذها **من غير ما يفتح
+الـ app**: request للـ backend، يستنى الـ ack، ويرد "Done". وبتظهر في Shortcuts.
+
+٢. **‏Google:** ‏Gemini بيحل محل Google Assistant (المصادر مختلفة على التواريخ، ومفيش توثيق
+رسمي لقيناه عن مصير App Actions، ديسمبر 2026). **مش هنبني على App Actions.** الطريق الثابت:
+أجهزتنا تظهر جوه **Google Home**.
+
+٣. **‏Matter:** معيار مشترك (Apple Home وGoogle Home وAlexa وSmartThings). طريقتين:
+**الـ ESP32 نفسه** (تقيل على الـ flash، وأوامره أنواع ثابتة، ولازم نتأكد من البورد)، أو
+**‏Matter bridge في الـ backend (المقترح):** الـ ESP32 يفضل على MQTT، والـ bridge يقدّم أجهزة
+Bedaya كأجهزة Matter.
+
+**الحد:** ‏Siri وGoogle بـ Matter بيعرفوا أوامر بسيطة (شغّل، طفّي، الحرارة كام). الأسئلة
+الذكية للـ AI بتاعنا (الـ app أو WhatsApp أو Telegram). الاتنين بيكملوا بعض.
+
+**الترتيب (كله بعد الـ firmware):** ١. الـ backend وTelegram bot بـ AI وtools. ٢. ‏App
+Intents لـ Siri. ٣. ‏Matter bridge. ٤. ‏WhatsApp لما يبقى منتج.
+
+**الـ board والـ contract مش هيتغيروا في أي حاجة من دول.**
+
+## 13. قاموس صغير
 
 | الكلمة | المعنى |
 |---|---|
@@ -573,5 +916,17 @@ Bedaya bedaya(net, "pump-1");    // same library, same code
 | LTE-M / NB-IoT | أنواع شبكات موبايل للـ IoT، كهربا قليلة وسرعة قليلة |
 | TinyGSM | مكتبة Arduino بتحوّل الـ modem لـ `Client` عادي |
 | NAT | الراوتر أو شبكة الموبايل بتخبي الجهاز، فهو يتصل بره بس محدش يتصل بيه |
+| WebSocket | طريقة تانية لنقل MQTT، بيستخدمها المتصفح وبتعدي من الـ firewalls |
+| push notification | إشعار بيوصل الموبايل والـ app نايم، عن طريق FCM (Google) أو APNs (Apple) |
+| foreground service | طريقة على Android تخلي الـ app عايش في الخلفية بإشعار ثابت |
+| Cloud Function | كود صغير بيصحى مع كل request وينام بعده (serverless) |
+| webhook | الـ broker أو أي سيرفر ينادي URL لما يحصل حدث |
+| CGNAT | ‏NAT كبير عند شركة النت أو الموبايل، محدش يوصل للجهاز من برة خالص |
+| wake word | الكلمة اللي بتصحّي المساعد ("يا صاحبي")، بتتسمع على الجهاز نفسه |
+| STT / TTS | تحويل الكلام لنص / النص لكلام |
+| tool use | الـ AI يطلب ينفّذ أداة (زي Bedaya command) ويستنى نتيجتها |
+| App Intents | طريقة iOS علشان Siri ينفّذ أوامر الـ app من غير ما يفتحه |
+| Matter | معيار مشترك لأجهزة البيت الذكي بين Apple وGoogle وAmazon |
+| Matter bridge | سيرفر بيقدّم أجهزة مش Matter كأنها أجهزة Matter |
 
 </div>
