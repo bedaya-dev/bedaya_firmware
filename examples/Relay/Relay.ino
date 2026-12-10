@@ -6,6 +6,10 @@
 //
 // Try it with the Dart controller from bedaya_mqtt:
 //   dart run example/controller.dart lamp bedaya <broker-ip>:1883
+//
+// The default broker, broker.hivemq.com, is public and shared: anyone
+// can see and switch a device called "lamp". Use your own broker, or at
+// least a unique device id or bedaya.setPrefix("your-name").
 
 #include <WiFi.h>
 #include <Bedaya.h>

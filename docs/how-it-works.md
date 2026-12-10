@@ -892,7 +892,145 @@ Intents لـ Siri. ٣. ‏Matter bridge. ٤. ‏WhatsApp لما يبقى منت�
 
 **الـ board والـ contract مش هيتغيروا في أي حاجة من دول.**
 
-## 13. قاموس صغير
+## 13. الـ TLS: القفل اللي على الرسايل
+
+### المشكلة من غير TLS
+
+على port 1883 الرسايل بتمشي **نص مكشوف**. أي حد في السكة بين الـ board والـ broker
+(حد على نفس الـ Wi-Fi، الراوتر، شركة النت، أي سيرفر في النص) يقدر يعمل حاجتين:
+
+١. **يقرا** كل حاجة: الحرارة، الـ state، الأوامر، وكمان الـ username والـ password
+بتوع الـ broker لو بتستخدمهم.
+
+٢. **يعمل نفسه الـ broker**: الـ board تتصل بيه وهي فاكراه الـ broker الحقيقي، وهو
+يبعتلها `relay on` وقت ما يحب.
+
+### الـ TLS بيدّي 3 حاجات
+
+١. **تشفير:** اللي في السكة يشوف بيانات ملخبطة مش مفهومة.
+
+٢. **التأكد من الـ broker:** الـ board تتأكد إنها بتكلم الـ broker الحقيقي، مش حد
+عامل نفسه هو. ودي **أهم** من التشفير.
+
+٣. **محدش يغيّر الرسالة في السكة:** لو اتغيّر byte واحد، الطرف التاني يكتشف.
+
+### الشهادة (certificate) والـ CA
+
+الـ broker معاه **شهادة**: زي البطاقة الشخصية. مكتوب فيها اسمه (الدومين أو الـ IP)
+ومفتاحه العام، وعليها **إمضا** من جهة موثوقة اسمها **CA** (Certificate Authority)، زي
+السجل المدني اللي بيطلّع البطاقة.
+
+الـ board مش بتعرف الـ broker، بس بتعرف الـ CA: إحنا حاطين **شهادة الـ CA** جوه الـ
+sketch (`setCACert`). لما الـ broker يوريها بطاقته، الـ board بتسأل:
+
+١. الإمضا دي من الـ CA اللي أنا عارفاه؟
+
+٢. الاسم اللي في البطاقة هو نفس اللي أنا بتصل بيه؟
+
+لو الاتنين أيوه، تكمّل. لو لأ، تقفل الاتصال.
+
+**المفتاح السري** بتاع الـ CA هو اللي بيمضي. اللي معاه يقدر يطلّع بطاقة لأي حد،
+علشان كده بيفضل مستخبي ومبيتحطش على أي board. اللي بيتحط على الـ board هو الشهادة
+العامة بس، ودي مش سر.
+
+### الـ handshake: أول ثانية من الاتصال
+
+</div>
+
+```
+ ESP32 (WiFiClientSecure)                         broker (port 8883)
+   │                                                    │
+   │ ── TCP connect ──────────────────────────────────► │
+   │ ── "hello, I speak TLS 1.2/1.3" ─────────────────► │
+   │ ◄─ "hello" + my certificate (signed by the CA) ─── │
+   │                                                    │
+   │  check: signed by the CA I know?  name matches?    │
+   │  no  → close (the sketch sees err -3)              │
+   │  yes ↓                                             │
+   │ ◄═══ agree on a session key (key exchange) ══════► │
+   │                                                    │
+   │ ══ MQTT CONNECT, PUBLISH, ... (encrypted) ═══════► │
+```
+
+<div dir="rtl">
+
+ده اللي بياخد ~1.15 ثانية على الـ LAN و~2 ثانية على الإنترنت: حسابات تقيلة على الـ
+ESP32 (وهي أكبر حاجة في الـ 36 KB heap).
+
+### فين الـ TLS في Bedaya؟
+
+الـ library **مبتعرفش** إن فيه TLS أصلًا. كل طبقة بتكلم اللي تحتها بس:
+
+</div>
+
+```
+  Bedaya            topics, JSON, acks, backoff        (same code, TLS or not)
+    │
+  MQTTClient        MQTT packets
+    │  writes bytes to a Client&
+  WiFiClientSecure  encrypts / decrypts, checks the certificate   ◄── TLS is here
+    │
+  TCP / Wi-Fi       moves the (encrypted) bytes
+```
+
+<div dir="rtl">
+
+لو بعتّ `WiFiClient`، الـ bytes بتنزل مكشوفة. لو بعتّ `WiFiClientSecure`، بتتشفّر
+قبل ما تنزل. ده نتيجة القرار ٣ (الـ library بتاخد `Client&`)، وعلشان كده مكانش فيه
+أي تعديل في الـ library.
+
+### الشهادات بتاعتنا للتجربة
+
+`tool/tls/make-certs.sh` بيعمل "سجل مدني" صغير بتاعنا:
+
+</div>
+
+```
+tool/tls/out/   (git-ignored)
+  ca.key        the CA's secret key: signs, stays on the laptop, NEVER on a board
+  ca.crt        the CA's public certificate: goes into the sketch (ca_cert.h)
+  server.key    the broker's secret key: stays with Mosquitto
+  server.crt    the broker's certificate: name = 192.168.1.25, signed by ca.key
+```
+
+<div dir="rtl">
+
+الـ IP جوه الشهادة لأن الـ board بتتصل بـ `192.168.1.25`، فبتدوّر على الاسم ده جواها.
+لو الـ IP اتغيّر، شغّل السكريبت تاني.
+
+مع broker عام زي HiveMQ، الشهادة متمضية من CA معروفة (Amazon Root CA 1)، فإحنا
+بنحط شهادة الـ CA دي في الـ sketch.
+
+### اللي جرّبناه
+
+| التجربة | النتيجة |
+|---|---|
+| CA صح، broker محلي | اتصل (~1.15 ثانية handshake) |
+| CA غلط | اترفض كل مرة، عمره ما اتصل |
+| HiveMQ على الإنترنت | اتصل (~2 ثانية)، relay، state، ack |
+| heap | TLS بياخد ~36 KB، أقل حاجة فاضية 168 KB |
+| flash | 82% بدل 75% |
+
+**الـ CA الغلط هو أهم تجربة:** لو كان اتصل، كان معناه إن التشفير شغال بس من غير ما
+يتأكد مين على الطرف التاني، وده نص الحماية بس.
+
+### حاجتين لازم تفتكرهم
+
+١. **`setHandshakeTimeout(10)`:** الافتراضي في الـ ESP32 **120 ثانية**. لو الـ broker
+وقف في نص الـ handshake، الـ `loop()` يقف دقيقتين.
+
+٢. **متستخدمش `setInsecure()`:** بيشفّر بس مش بيتأكد من الشهادة، يعني أي حد يقدر
+يعمل نفسه الـ broker.
+
+### اللي الـ TLS مش بيعمله
+
+الـ TLS بيخلّي **الـ board** تتأكد من **الـ broker**. لكن مش بيخلّي **الـ broker** يتأكد
+من **الـ board**: أي حد يقدر يتصل بالـ broker بتاعنا (هو anonymous) ويبعت أوامر. ده
+محتاج حاجة تانية: username/password لكل جهاز (`setCredentials`) وACL عند الـ broker
+(مين يقرا ويكتب على أنهي topic)، أو شهادة لكل جهاز (client certificate). دي جزء من
+الـ backend بعدين.
+
+## 14. قاموس صغير
 
 | الكلمة | المعنى |
 |---|---|
@@ -921,12 +1059,16 @@ Intents لـ Siri. ٣. ‏Matter bridge. ٤. ‏WhatsApp لما يبقى منت�
 | foreground service | طريقة على Android تخلي الـ app عايش في الخلفية بإشعار ثابت |
 | Cloud Function | كود صغير بيصحى مع كل request وينام بعده (serverless) |
 | webhook | الـ broker أو أي سيرفر ينادي URL لما يحصل حدث |
-| CGNAT | ‏NAT كبير عند شركة النت أو الموبايل، محدش يوصل للجهاز من برة خالص |
+| CGNAT | NAT كبير عند شركة النت أو الموبايل، محدش يوصل للجهاز من برة خالص |
 | wake word | الكلمة اللي بتصحّي المساعد ("يا صاحبي")، بتتسمع على الجهاز نفسه |
 | STT / TTS | تحويل الكلام لنص / النص لكلام |
 | tool use | الـ AI يطلب ينفّذ أداة (زي Bedaya command) ويستنى نتيجتها |
 | App Intents | طريقة iOS علشان Siri ينفّذ أوامر الـ app من غير ما يفتحه |
 | Matter | معيار مشترك لأجهزة البيت الذكي بين Apple وGoogle وAmazon |
 | Matter bridge | سيرفر بيقدّم أجهزة مش Matter كأنها أجهزة Matter |
+| TLS | قفل على الاتصال: تشفير + التأكد من الـ broker (port 8883) |
+| certificate | بطاقة الـ broker: اسمه ومفتاحه العام، وعليها إمضا الـ CA |
+| CA | الجهة اللي بتمضي الشهادات، والـ board بتثق فيها |
+| handshake | أول خطوة في TLS: الشهادة بتتفحص ويتفقوا على مفتاح |
 
 </div>

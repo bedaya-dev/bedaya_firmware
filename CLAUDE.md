@@ -383,11 +383,27 @@ All checked on the ESP32 against `tool/broker.sh`:
   (clears retained). Start with `tool/mqtt_monitor/run.sh` (same snap
   env fix).
 
-## Open
+## Step 5b: release 0.1.0 (in progress, 2026-12-10)
 
-- Check the name `Bedaya` is free in the Arduino Library Manager and the
-  PlatformIO Registry before the first release.
-- GitHub repo: `bedaya-dev/bedaya_firmware` (the user creates it).
+- Name `Bedaya` is free (2026-12-10): not in the Arduino library index
+  (10616 names), `pio pkg search bedaya` finds nothing.
+- Written: `README.md` (English, for users), `CHANGELOG.md`,
+  `library.properties` (0.1.0, `architectures=esp32`, `depends=MQTT
+  (>=2.5.2), ArduinoJson (>=7.0.0)`), `library.json` 0.1.0. Keep the
+  version the same in both files and the git tag.
+- `library.json` export excludes `.claude`, `docs`, `spikes`, `tool`,
+  `test`, CLAUDE.md, platformio.ini: `pio pkg pack` once shipped
+  `.claude/settings.local.json`. Check with `pio pkg pack` + `tar tzf`.
+- All 3 examples and the README quick start build (`-Wall -Wextra`, no
+  warnings). The Relay example now warns that the public broker is
+  shared.
+- `arduino-lint` could not be downloaded from here; the user runs it.
+- Left (user): create the GitHub repo `bedaya-dev/bedaya_firmware`, push,
+  tag `0.1.0`, GitHub release; submit to the Arduino Library Manager (PR
+  to `arduino/library-registry` adding the repo URL to
+  `repositories.txt`); `pio pkg publish` (PlatformIO account, owner
+  `bedaya-dev`).
+- `docs/how-it-works.md` section 13 explains TLS (dictionary is 14).
 
 ## Ideas for later (thought through, not to build yet)
 

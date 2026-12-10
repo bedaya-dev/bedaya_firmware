@@ -1,8 +1,8 @@
 {
   "name": "Bedaya",
-  "version": "0.0.1",
-  "description": "Make an ESP32 speak the Bedaya MQTT contract: online/offline status with Last Will, state, telemetry, commands with acks.",
-  "keywords": "mqtt, iot, esp32, bedaya, telemetry, commands",
+  "version": "0.1.0",
+  "description": "Make an ESP32 speak the Bedaya MQTT contract: online/offline status with Last Will, state, telemetry, commands with acks. Works with any Arduino Client, TLS included.",
+  "keywords": "mqtt, iot, esp32, bedaya, telemetry, commands, tls",
   "repository": {
     "type": "git",
     "url": "https://github.com/bedaya-dev/bedaya_firmware.git"
@@ -11,10 +11,30 @@
   "frameworks": "arduino",
   "platforms": "espressif32",
   "dependencies": [
-    { "owner": "256dpi", "name": "MQTT", "version": "^2.5.2" },
-    { "owner": "bblanchon", "name": "ArduinoJson", "version": "^7.4.2" }
+    {
+      "owner": "256dpi",
+      "name": "MQTT",
+      "version": "^2.5.2"
+    },
+    {
+      "owner": "bblanchon",
+      "name": "ArduinoJson",
+      "version": "^7.4.2"
+    }
   ],
   "export": {
-    "exclude": ["spikes", "tool", "test", ".pio"]
-  }
+    "exclude": [
+      "spikes",
+      "tool",
+      "test",
+      "docs",
+      ".pio",
+      "CLAUDE.md",
+      "platformio.ini",
+      ".claude",
+      ".gitignore"
+    ]
+  },
+  "homepage": "https://github.com/bedaya-dev/bedaya_firmware",
+  "headers": "Bedaya.h"
 }
