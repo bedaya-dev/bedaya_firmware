@@ -23,6 +23,10 @@ void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  // When the network comes back, connect at once instead of waiting for
+  // the rest of the reconnect backoff (up to 30 s).
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { bedaya.reconnectNow(); },
+               ARDUINO_EVENT_WIFI_STA_GOT_IP);
 
   bedaya.setDebug(Serial);
   bedaya.setFirmwareVersion("1.0.0");

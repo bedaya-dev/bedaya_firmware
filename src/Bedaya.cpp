@@ -131,9 +131,17 @@ void Bedaya::loop() {
       log("connection lost (err %d), retry in %lu ms", (int)mqtt_.lastError(),
           (unsigned long)waitMs_);
     }
-    if (millis() - lastTryMs_ >= waitMs_) tryConnect();
+    if (reconnectRequested_) {
+      reconnectRequested_ = false;
+      attempt_ = 0;  // a failure now waits 1 s, not the old long wait
+      log("reconnect now (network is back)");
+      tryConnect();
+    } else if (millis() - lastTryMs_ >= waitMs_) {
+      tryConnect();
+    }
     return;
   }
+  reconnectRequested_ = false;  // already connected: nothing to skip
 
   // One command per loop(), so the sketch's own work keeps running.
   handleCommands();
@@ -207,6 +215,12 @@ void Bedaya::end() {
 }
 
 bool Bedaya::connected() { return mqtt_.connected(); }
+
+bool Bedaya::reconnectNow() {
+  if (!began_) return false;
+  reconnectRequested_ = true;  // loop() acts on it, in the sketch's task
+  return true;
+}
 
 // --- Bedaya: data ----------------------------------------------------------
 

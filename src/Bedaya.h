@@ -136,6 +136,14 @@ class Bedaya {
   // Clean stop: publishes {"online": false} itself, then disconnects.
   void end();
   bool connected();
+  // Skip the backoff wait: the next loop() tries to connect at once, and
+  // a failed try restarts the backoff at 1 s. Call it when the network
+  // comes back. Safe from another task (a Wi-Fi event): it only sets a
+  // flag. False if begin() was not called.
+  //   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+  //     bedaya.reconnectNow();
+  //   }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+  bool reconnectNow();
 
   // --- data -------------------------------------------------------------
   // The whole state. Change it, then reportState(). While offline only
@@ -184,6 +192,7 @@ class Bedaya {
   Print *debug_ = nullptr;
 
   bool began_ = false;
+  volatile bool reconnectRequested_ = false;  // set by reconnectNow()
   bool wasConnected_ = false;
   uint32_t attempt_ = 0;       // failed tries since the last connection
   uint32_t lastTryMs_ = 0;

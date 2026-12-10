@@ -263,7 +263,7 @@ bedaya_firmware/
   `connected`, `state().set(...)` + `reportState()`,
   `telemetry().set(...)` + `sendTelemetry()`, `every(ms)`. Extras:
   `setPrefix`, `setCredentials`, `setBackoff(BedayaBackoff)`,
-  `setDebug(Serial)`.
+  `setDebug(Serial)`, `reconnectNow()` (added 2026-12-10).
 - The core namespace is **`bedaya_core`**, not `bedaya`: a namespace
   `bedaya` clashes with the sketch's `Bedaya bedaya(...)` object.
 
@@ -317,7 +317,37 @@ All checked on the ESP32 against `tool/broker.sh`:
   the 2 s timeout (`err -9`); the connection is dropped and the next try
   (~1 s) works. Not a library bug; watch it on slower networks.
 - The board now runs the Telemetry example (`sensor1`).
-- Not tested: Wi-Fi off/on while running (needs the router), `end()`.
+- Wi-Fi drop + `end()`/`begin()` tested 2026-12-10 with
+  `tool/board/wifi_test/` (serial: `w` 30 s off, `W` 60 s off, `e`
+  end, `b` begin, `s` status; `PLATFORMIO_SRC_DIR=wifi_test pio run -t
+  upload`):
+  - drop noticed at once (`connection lost`), retries with backoff
+    (1, 2, 3, 9, 19 s ...), heap steady (~230 KB);
+  - 60 s off: Last Will after ~43 s; 30 s off: Will after ~42 s (the old
+    TCP connection is dead even though Wi-Fi came back);
+  - back online 4-30 s after Wi-Fi returns: **the backoff wait is the
+    cost** (it may be at 30 s). Fixed with **`bedaya.reconnectNow()`**
+    (like Dart): sets a volatile flag (safe from the Wi-Fi event task);
+    the next `loop()` connects at once and a failure restarts the
+    backoff at 1 s. The examples call it on
+    `ARDUINO_EVENT_WIFI_STA_GOT_IP`. Tested: 60 s drop, got IP 3.7 s
+    after Wi-Fi on (association + DHCP), MQTT connected 0.2 s later
+    (without it the next try was 25 s later); boot connect also faster;
+  - `end()`: board publishes `online:false` itself; `begin()`: online +
+    state again;
+  - slowest `bedaya.loop()`: 439 ms (a connect + its publishes).
+- Serial logs from the board can start with a NUL byte: use `grep -a`.
+
+## Tools
+
+- `tool/usb_monitor/` (Flutter, Linux desktop, 2026-12-10): shows live
+  whether the board's USB-serial chip (CP2102, CH340, ...) is on the
+  bus, uptime, connects/disconnects, USB signal errors (-71 ...) and a
+  60 s colour strip. Sources: `/sys/bus/usb/devices` polled every 250
+  ms + `journalctl -k -f` (needs the `adm` group). Made while the user
+  re-soldered the board's broken USB port. Start with
+  `tool/usb_monitor/run.sh`: it strips the GTK/GIO env vars the VS Code
+  snap leaks, which otherwise crash the app at start.
 
 ## Open
 
