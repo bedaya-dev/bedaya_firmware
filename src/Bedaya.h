@@ -5,6 +5,10 @@
 // pass the Client. Call bedaya.loop() in loop(); it reconnects with
 // backoff, receives commands and never waits for the network for long.
 //
+// TLS: pass a WiFiClientSecure with setCACert(your broker's root CA) and
+// setHandshakeTimeout(10) (the ESP32 default, 120 s, would block loop()
+// that long). See examples/TLS.
+//
 //   WiFiClient net;
 //   Bedaya bedaya(net, "lamp");
 //

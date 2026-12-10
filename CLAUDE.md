@@ -338,6 +338,31 @@ All checked on the ESP32 against `tool/broker.sh`:
   - slowest `bedaya.loop()`: 439 ms (a connect + its publishes).
 - Serial logs from the board can start with a NUL byte: use `grep -a`.
 
+## Step 5a: TLS (done 2026-12-10)
+
+- **No library change needed:** the sketch passes a `WiFiClientSecure`
+  with `setCACert(...)`. Must also call `net.setHandshakeTimeout(10)`:
+  the ESP32 default is **120 s**, which would block `loop()` that long
+  if a broker stalls mid-handshake.
+- `examples/TLS`: public `broker.hivemq.com:8883`, CA **Amazon Root CA
+  1** (the HiveMQ chain, checked with `openssl s_client`), relay logic.
+  Macros `TLS_BROKER_HOST/PORT` (not `BROKER_HOST`, so the dev
+  `secrets.h` only gives it Wi-Fi). Tested over the internet: connect
+  ~2 s (handshake), relay command → state → ack.
+- Local TLS broker: `tool/tls/make-certs.sh` → `tool/tls/out/`
+  (git-ignored; EC P-256 CA + server cert with the LAN IP in the SAN;
+  `ca_cert.h` for sketches). `tool/broker.sh start` adds TLS on 8883
+  when the certs exist (`tool/mosquitto-lan-tls.conf`); 1883 stays.
+- `tool/board/tls_test` (`g` good CA, `b` wrong CA, `s` heap): dev CA
+  connects (handshake ~1.15 s, slowest `loop()` 1250 ms); **wrong CA is
+  refused** (err -3 each try, never connects); TLS session costs ~36 KB
+  heap (227 → 191 KB, min 168 KB). Flash 82% with TLS (75% without).
+- A refused certificate shows as `err -3`, same as "network down": the
+  library can't tell (generic `Client&`). The sketch can call
+  `net.lastError(buf, len)` on `WiFiClientSecure` if needed.
+- The board runs the local Relay example again (not left on the public
+  broker, where anyone can switch it).
+
 ## Tools
 
 - `tool/usb_monitor/` (Flutter, Linux desktop, 2026-12-10): shows live
@@ -348,6 +373,15 @@ All checked on the ESP32 against `tool/broker.sh`:
   re-soldered the board's broken USB port. Start with
   `tool/usb_monitor/run.sh`: it strips the GTK/GIO env vars the VS Code
   snap leaks, which otherwise crash the app at start.
+
+- `tool/mqtt_monitor/` (Flutter, Linux desktop, 2026-12-10): a small
+  real Bedaya app on `bedaya_mqtt` (path dependency): broker field
+  (default `192.168.1.25:1883`), connection state, every device from
+  `client.devices` (online/offline, fw, v, last seen, state, last
+  telemetry), relay switch (only when the state has a bool `relay`),
+  any command with JSON params + ack/timeout in the log, forget device
+  (clears retained). Start with `tool/mqtt_monitor/run.sh` (same snap
+  env fix).
 
 ## Open
 
